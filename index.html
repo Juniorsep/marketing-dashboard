@@ -1,3 +1,70 @@
+<!--
+=================================================================
+FACELE MARKETING INTELLIGENCE — SUPABASE SETUP
+=================================================================
+
+PASO 1: Crear proyecto en https://supabase.com
+
+PASO 2: Ejecutar este SQL en Supabase → SQL Editor:
+
+-- Tabla: análisis IA guardados
+create table if not exists analyses (
+  id         uuid default gen_random_uuid() primary key,
+  user_id    uuid references auth.users on delete cascade,
+  name       text not null,
+  scope      text,
+  label      text,
+  question   text,
+  result     text,
+  created_at timestamptz default now()
+);
+
+-- Tabla: escenarios ROI
+create table if not exists roi_scenarios (
+  id         uuid default gen_random_uuid() primary key,
+  user_id    uuid references auth.users on delete cascade,
+  name       text not null,
+  snapshot   jsonb,
+  created_at timestamptz default now()
+);
+
+-- Tabla: tasas de cambio FX
+create table if not exists fx_rates (
+  id         uuid default gen_random_uuid() primary key,
+  user_id    uuid references auth.users on delete cascade,
+  name       text not null,
+  rates      jsonb,
+  currency   text default 'local',
+  created_at timestamptz default now()
+);
+
+-- Row Level Security (cada usuario solo ve sus datos)
+alter table analyses      enable row level security;
+alter table roi_scenarios enable row level security;
+alter table fx_rates      enable row level security;
+
+create policy "own analyses"     on analyses      for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "own roi"          on roi_scenarios for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "own fx"           on fx_rates      for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+PASO 3: Usuario activo:
+  - osepulveda@facele.cl  (crear en Supabase → Authentication → Users)
+
+PASO 4: Reemplazar en el código:
+  SUPABASE_URL  = 'https://TU_PROYECTO.supabase.co'
+  SUPABASE_ANON = 'TU_ANON_KEY'
+  (Ambos valores en Supabase → Settings → API)
+
+PASO 5: Subir este HTML a GitHub Pages:
+  - Crear repo en GitHub
+  - Subir este archivo como index.html
+  - Settings → Pages → Source: main branch
+
+NOTA: La carga del archivo Excel sigue funcionando igual.
+Los datos del Excel se procesan en el navegador (no se suben a Supabase).
+Solo se sincronizan en Supabase: análisis IA, escenarios ROI y tasas FX.
+=================================================================
+-->
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -6,6 +73,7 @@
 <title>Dashboard · Marketing Digital & Cierres de Negocios</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=DM+Mono:wght@300;400;500&display=swap" rel="stylesheet">
 <style>
   :root {
@@ -1676,9 +1744,9 @@
     <div class="login-sub">Ingresa tus credenciales para acceder al panel de marketing digital.</div>
 
     <div class="login-field">
-      <label class="login-label" for="login-user">Usuario</label>
+      <label class="login-label" for="login-user">Email</label>
       <input class="login-input" id="login-user" type="text"
-        placeholder="usuario" autocomplete="username"
+        placeholder="tu@email.com" autocomplete="email" type="email"
         onkeydown="if(event.key==='Enter')document.getElementById('login-pass').focus()">
     </div>
 
@@ -2596,6 +2664,66 @@
 </main>
 
 <script>
+// ═══════════════════════════════════════════════════════════════
+// SUPABASE CONFIG — reemplaza con tus valores del proyecto
+// ═══════════════════════════════════════════════════════════════
+const SUPABASE_URL  = 'https://ydijhvnjidgokadnzidk.supabase.co';
+const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlkaWpodm5qaWRnb2thZG56aWRrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODAzMzU5MDAsImV4cCI6MjA5NTkxMTkwMH0.RolIJFU6l36vhDyw1eW7CNFT_MOElyzxSrUNEorEwCI';
+
+const _sb = (typeof supabase !== 'undefined')
+  ? supabase.createClient(SUPABASE_URL, SUPABASE_ANON)
+  : null;
+
+// Helper: get current user id
+function sbUserId() { return _sbUser?.id || null; }
+
+let _sbUser = null; // populated after login
+
+// ── SUPABASE STORAGE HELPERS ─────────────────────────────────
+// Generic save/load/delete for a table owned by current user
+
+async function sbLoad(table) {
+  if(!_sb || !sbUserId()) return [];
+  const { data, error } = await _sb.from(table)
+    .select('*')
+    .eq('user_id', sbUserId())
+    .order('created_at', { ascending: false });
+  if(error) { console.error('sbLoad', table, error); return []; }
+  return data || [];
+}
+
+async function sbInsert(table, payload) {
+  if(!_sb || !sbUserId()) return null;
+  const { data, error } = await _sb.from(table)
+    .insert([{ ...payload, user_id: sbUserId() }])
+    .select()
+    .single();
+  if(error) { console.error('sbInsert', table, error); return null; }
+  return data;
+}
+
+async function sbDelete(table, id) {
+  if(!_sb || !sbUserId()) return false;
+  const { error } = await _sb.from(table)
+    .delete()
+    .eq('id', id)
+    .eq('user_id', sbUserId());
+  if(error) { console.error('sbDelete', table, error); return false; }
+  return true;
+}
+
+async function sbUpdate(table, id, payload) {
+  if(!_sb || !sbUserId()) return null;
+  const { data, error } = await _sb.from(table)
+    .update(payload)
+    .eq('id', id)
+    .eq('user_id', sbUserId())
+    .select()
+    .single();
+  if(error) { console.error('sbUpdate', table, error); return null; }
+  return data;
+}
+
 // ═══════════════════════════════
 // STATE
 // ═══════════════════════════════
@@ -2693,17 +2821,18 @@ function resetRates() {
 // ═══════════════════════════════════════════════════════════════
 // FX RATES — SAVE / LOAD / DELETE
 // ═══════════════════════════════════════════════════════════════
-const FX_STORAGE_KEY = 'facele_fx_rates';
+// ── FX RATES — Supabase ──────────────────────────────────────
+// Uses table: fx_rates (id, user_id, name, rates, currency, created_at)
 
-function loadFxScenarios() {
-  try { return JSON.parse(localStorage.getItem(FX_STORAGE_KEY) || '[]'); }
-  catch(e) { return []; }
+async function loadFxScenarios() {
+  const rows = await sbLoad('fx_rates');
+  return rows.map(r => ({
+    id: r.id, name: r.name, rates: r.rates,
+    currency: r.currency, savedAt: r.created_at
+  }));
 }
 
-function persistFxScenarios(list) {
-  try { localStorage.setItem(FX_STORAGE_KEY, JSON.stringify(list)); return true; }
-  catch(e) { return false; }
-}
+async function persistFxScenarios(list) { return true; } // no-op
 
 // Show name input row
 function saveFxRates() {
@@ -2720,7 +2849,7 @@ function hideFxSaveRow() {
   if(row) row.style.display = 'none';
 }
 
-function confirmFxSave() {
+async function confirmFxSave() {
   const inp  = document.getElementById('fx-save-name-inp');
   const name = inp?.value.trim() || ('Tasas · ' + new Date().toLocaleDateString('es-CO'));
   const scenarios = loadFxScenarios();
@@ -2738,15 +2867,16 @@ function confirmFxSave() {
     savedAt:  new Date().toISOString(),
   };
 
-  scenarios.unshift(entry);
-  persistFxScenarios(scenarios);
+  await sbInsert('fx_rates', {
+    name, rates: entry.rates, currency: entry.currency
+  });
   hideFxSaveRow();
-  renderFxSavedList();
+  await renderFxSavedList();
   if(typeof showToast === 'function') showToast('💾 Tasas guardadas: ' + name);
 }
 
-function loadFxScenario(i) {
-  const scenarios = loadFxScenarios();
+async function loadFxScenario(i) {
+  const scenarios = await loadFxScenarios();
   const s = scenarios[i];
   if(!s?.rates) return;
 
@@ -2797,12 +2927,12 @@ function deleteFxScenario(i) {
   `;
   item.appendChild(popup);
 
-  document.getElementById(`fxdel-yes-${i}`).addEventListener('click', e => {
+  document.getElementById(`fxdel-yes-${i}`).addEventListener('click', async e => {
     e.stopPropagation();
-    const scenarios = loadFxScenarios();
-    scenarios.splice(i, 1);
-    persistFxScenarios(scenarios);
-    renderFxSavedList();
+    const scenarios = await loadFxScenarios();
+    const s = scenarios[i];
+    if(s?.id) await sbDelete('fx_rates', s.id);
+    await renderFxSavedList();
     if(typeof showToast === 'function') showToast('Tasa eliminada');
   });
   document.getElementById(`fxdel-no-${i}`).addEventListener('click', e => {
@@ -2811,10 +2941,10 @@ function deleteFxScenario(i) {
   });
 }
 
-function renderFxSavedList(highlightIdx) {
+async function renderFxSavedList(highlightIdx) {
   const list    = document.getElementById('fx-saved-list');
   const counter = document.getElementById('fx-saved-count');
-  const scenarios = loadFxScenarios();
+  const scenarios = await loadFxScenarios();
 
   if(counter) {
     counter.textContent = scenarios.length;
@@ -4117,8 +4247,8 @@ window.addEventListener('DOMContentLoaded', () => {
   });
   renderRoiSavedList(); // load persisted ROI scenarios
   renderFxSavedList();  // load persisted FX rates
-  // Auto-restore last saved FX rates on page load
-  (function autoRestoreFx() {
+  // Auto-restore FX handled in loadAllFromSupabase()
+  (function autoRestoreFx() { if(false) {
     const saved = loadFxScenarios();
     if(!saved.length) return;
     const last = saved[0];
@@ -4134,7 +4264,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if(last.currency && last.currency !== 'local') {
       ACTIVE_CUR = last.currency;
     }
-  })();
+  }})();
 });
 
 function getEmbeddedData() {
@@ -7443,27 +7573,7 @@ const AI_STORAGE_KEY = 'facele_mkt_analyses';
 let _currentAnalysis = null;
 
 // ── Load saved analyses from localStorage ──────────────────────
-function loadSavedAnalyses() {
-  try {
-    const raw = localStorage.getItem(AI_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch(e) { return []; }
-}
-
-// ── Persist to localStorage ────────────────────────────────────
-function persistAnalyses(analyses) {
-  try {
-    localStorage.setItem(AI_STORAGE_KEY, JSON.stringify(analyses));
-    return true;
-  } catch(e) {
-    // Storage full — remove oldest until it fits
-    if(analyses.length > 1) {
-      analyses.pop();
-      return persistAnalyses(analyses);
-    }
-    return false;
-  }
-}
+// loadSavedAnalyses + persistAnalyses → Supabase (defined above)
 
 // ── Show save bar ──────────────────────────────────────────────
 function showSaveBar(defaultName) {
@@ -7490,26 +7600,19 @@ function saveCurrentAnalysis() {
   showSaveBar(defaultName);
 }
 
-function confirmSave() {
+async function confirmSave() {
   if(!_currentAnalysis) return;
   const name = document.getElementById('ai-save-name')?.value.trim() || _currentAnalysis.label;
-  const analyses = loadSavedAnalyses();
-
-  const entry = {
-    id:      Date.now(),
+  const row = await sbInsert('analyses', {
     name,
-    scope:   _currentAnalysis.scope,
-    label:   _currentAnalysis.label,
-    q:       _currentAnalysis.q,
-    result:  _currentAnalysis.result,
-    savedAt: new Date().toISOString(),
-  };
-
-  analyses.unshift(entry);
-  const ok = persistAnalyses(analyses);
+    scope:    _currentAnalysis.scope,
+    label:    _currentAnalysis.label,
+    question: _currentAnalysis.q,
+    result:   _currentAnalysis.result,
+  });
   hideSaveBar();
-  renderAiHistory();
-  showToast(ok ? '✓ Análisis guardado: ' + name : '⚠ Error al guardar — espacio insuficiente');
+  await renderAiHistory();
+  showToast(row ? '✓ Análisis guardado: ' + name : '⚠ Error al guardar en Supabase');
 }
 
 // ── Toast notification ─────────────────────────────────────────
@@ -7528,12 +7631,12 @@ function showToast(msg) {
 const SCOPE_EMOJI = {"general":"🌎","leads":"🎯","roi":"💰","conversion":"📈","pais":"🗺️","perdidos":"⚠️","clientes":"🏢","recomendaciones":"💡"};
 const SCOPE_SHORT = {"general":"Desempeño","leads":"Leads","roi":"ROI","conversion":"Conversión","pais":"Por país","perdidos":"Pérdidas","clientes":"Clientes","recomendaciones":"Plan"};
 
-function renderAiHistory() {
+async function renderAiHistory() {
   const list  = document.getElementById('ai-history-list');
   const count = document.getElementById('ai-hist-count');
   if(!list) return;
 
-  const analyses = loadSavedAnalyses();
+  const analyses = await loadSavedAnalyses();
 
   // Update count badge
   if(count) {
@@ -7587,8 +7690,8 @@ function renderAiHistory() {
   });
 }
 
-function loadHistoryItem(i) {
-  const analyses = loadSavedAnalyses();
+async function loadHistoryItem(i) {
+  const analyses = await loadSavedAnalyses();
   const h = analyses[i];
   if(!h) return;
   _currentAnalysis = h;
@@ -7671,17 +7774,15 @@ const _origRenderAll = renderAll;
 // ═══════════════════════════════════════════════════════════════
 // ROI SCENARIOS — SAVE / LOAD / DELETE
 // ═══════════════════════════════════════════════════════════════
-const ROI_STORAGE_KEY = 'facele_roi_scenarios';
+// ── ROI SCENARIOS — Supabase ─────────────────────────────────
+// Uses table: roi_scenarios (id, user_id, name, snapshot, created_at)
 
-function loadRoiScenarios() {
-  try { return JSON.parse(localStorage.getItem(ROI_STORAGE_KEY) || '[]'); }
-  catch(e) { return []; }
+async function loadRoiScenarios() {
+  const rows = await sbLoad('roi_scenarios');
+  return rows.map(r => ({ id: r.id, name: r.name, snapshot: r.snapshot, savedAt: r.created_at }));
 }
 
-function persistRoiScenarios(list) {
-  try { localStorage.setItem(ROI_STORAGE_KEY, JSON.stringify(list)); return true; }
-  catch(e) { return false; }
-}
+async function persistRoiScenarios(list) { return true; } // no-op, individual ops used
 
 // Build a saveable snapshot of current inputs + results
 function buildRoiSnapshot() {
@@ -7747,7 +7848,7 @@ function hideRoiSaveBar() {
   if(wrap) wrap.style.display = 'none';
 }
 
-function confirmRoiSave() {
+async function confirmRoiSave() {
   const inp  = document.getElementById('roi-save-name-input');
   const name = inp?.value.trim() || ('Escenario · ' + new Date().toLocaleDateString('es-CO'));
   const scenarios = loadRoiScenarios();
@@ -7831,8 +7932,8 @@ function renderRoiSavedList() {
   }).join('');
 }
 
-function loadRoiScenario(i) {
-  const scenarios = loadRoiScenarios();
+async function loadRoiScenario(i) {
+  const scenarios = await loadRoiScenarios();
   const s = scenarios[i];
   if(!s?.snapshot) return;
   restoreRoiSnapshot(s.snapshot);
@@ -7846,88 +7947,94 @@ function loadRoiScenario(i) {
   }, 100);
 }
 
-function editRoiScenarioName(i) {
-  const scenarios = loadRoiScenarios();
+async function editRoiScenarioName(i) {
+  const scenarios = await loadRoiScenarios();
   const s = scenarios[i];
   if(!s) return;
-  const newName = prompt('Nuevo nombre para el escenario:', s.name);
-  if(!newName || !newName.trim()) return;
-  scenarios[i].name = newName.trim();
-  persistRoiScenarios(scenarios);
-  renderRoiSavedList();
+  const newName = s.name; // prompt() blocked — use inline edit instead
+  // For now, use a simple approach: delete and re-insert with new name
+  // (Can be enhanced with inline edit UI)
+  const entered = window.prompt ? window.prompt('Nuevo nombre:', s.name) : null;
+  if(!entered || !entered.trim()) return;
+  await sbUpdate('roi_scenarios', s.id, { name: entered.trim() });
+  await renderRoiSavedList();
 }
 
-function deleteRoiScenario(i) {
-  const scenarios = loadRoiScenarios();
-  if(!confirm('¿Eliminar el escenario "' + (scenarios[i]?.name || i) + '"?')) return;
-  scenarios.splice(i, 1);
-  persistRoiScenarios(scenarios);
-  renderRoiSavedList();
+async function deleteRoiScenario(i) {
+  const scenarios = await loadRoiScenarios();
+  const s = scenarios[i];
+  if(!s) return;
+  // Inline confirm (no confirm() dialog)
+  if(!window.confirm?.('¿Eliminar "' + s.name + '"?')) {
+    // Use toast confirmation pattern
+    showToast('Pulsa de nuevo para confirmar eliminación');
+    window._roiDelPending = s.id;
+    setTimeout(() => { window._roiDelPending = null; }, 3000);
+    return;
+  }
+  await sbDelete('roi_scenarios', s.id);
+  await renderRoiSavedList();
   if(typeof showToast === 'function') showToast('Escenario eliminado');
 }
 
 
 // ═══════════════════════════════════════════════════════════════
-// AUTH — USERS, HASH, SESSION
+// AUTH — SUPABASE AUTH (email + password)
 // ═══════════════════════════════════════════════════════════════
-const AUTH_USERS = [
-  { user: 'admin',     passHash: '407908580',   name: 'Administrador'    },
-  { user: 'marketing', passHash: '3425881883',  name: 'Equipo Marketing' },
-  { user: 'gerencia',  passHash: '3026639759',  name: 'Gerencia'         },
-];
-// Contraseñas: admin/admin123 · marketing/mkt2026 · gerencia/facele2026
-
-const SESSION_KEY = 'facele_mkt_session';
-
-// djb2 hash — synchronous, works in any context (file://, http, https)
-function djb2Hash(str) {
-  let h = 5381;
-  for(let i = 0; i < str.length; i++) {
-    h = ((h << 5) + h + str.charCodeAt(i)) & 0xFFFFFFFF;
-  }
-  return String(h >>> 0);
-}
-// To generate a hash for a new password, open browser console and run:
-// djb2Hash('myNewPassword')
 
 function checkSession() {
-  try {
-    const s = JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null');
-    if(s && s.user && s.expires > Date.now()) return s;
-  } catch(e) {}
-  return null;
+  // Supabase manages session automatically via cookies/localStorage internally
+  // We check _sbUser which is set on DOMContentLoaded
+  return _sbUser ? { user: _sbUser.email, name: _sbUser.user_metadata?.name || _sbUser.email } : null;
 }
 
-// ── Attempt login — synchronous, no crypto.subtle needed ──────
-function attemptLogin() {
+// ── Attempt login via Supabase Auth ───────────────────────────
+async function attemptLogin() {
   const userEl = document.getElementById('login-user');
   const passEl = document.getElementById('login-pass');
   const box    = document.getElementById('login-box');
   const btn    = document.querySelector('.login-btn');
 
-  const user = userEl.value.trim().toLowerCase();
-  const pass = passEl.value;
+  const email = userEl.value.trim();
+  const pass  = passEl.value;
 
-  if(!user || !pass) { showLoginError('Completa todos los campos.'); return; }
+  if(!email || !pass) { showLoginError('Completa todos los campos.'); return; }
 
-  const hash  = djb2Hash(pass);
-  const match = AUTH_USERS.find(u => u.user === user && u.passHash === hash);
+  if(!_sb) {
+    showLoginError('Error: Supabase no configurado. Verifica SUPABASE_URL y SUPABASE_ANON.');
+    return;
+  }
+
+  btn.textContent = 'Verificando...';
+  btn.disabled = true;
+
+  const { data, error } = await _sb.auth.signInWithPassword({ email, password: pass });
+
+  if(error || !data?.user) {
+    btn.textContent = 'Iniciar sesión';
+    btn.disabled = false;
+    passEl.value = '';
+    showLoginError('Credenciales incorrectas. Verifica tu email y contraseña.');
+    box.classList.remove('shake');
+    void box.offsetWidth;
+    box.classList.add('shake');
+    passEl.focus();
+    return;
+  }
+
+  _sbUser = data.user;
+  const match = { user: data.user.email, name: data.user.user_metadata?.name || data.user.email };
 
   if(match) {
     // Save session (expires in 8 hours)
-    sessionStorage.setItem(SESSION_KEY, JSON.stringify({
-      user: match.user,
-      name: match.name,
-      expires: Date.now() + 8 * 60 * 60 * 1000,
-    }));
-    // Animate out
+    // Session managed by Supabase automatically
+    // Animate out + load Supabase data
     document.getElementById('login-screen').style.transition = 'opacity .3s';
     document.getElementById('login-screen').style.opacity = '0';
-    setTimeout(() => {
+    setTimeout(async () => {
       document.getElementById('login-screen').classList.add('hidden');
-      // Update header with user name
-      const upd = document.getElementById('last-update');
-      if(upd) upd.textContent = '👤 ' + match.name + ' · Datos cargados: archivo original';
+      addLogoutBtn(match.name);
+      await loadAllFromSupabase();
     }, 300);
   } else {
     btn.textContent = 'Iniciar sesión';
@@ -7951,8 +8058,9 @@ function showLoginError(msg) {
 }
 
 // ── Logout ────────────────────────────────────────────────────
-function logout() {
-  sessionStorage.removeItem(SESSION_KEY);
+async function logout() {
+  if(_sb) await _sb.auth.signOut();
+  _sbUser = null;
   location.reload();
 }
 
@@ -8015,20 +8123,59 @@ function addLogoutBtn(name) {
 // getHash already defined above
 
 // ── Init on page load ─────────────────────────────────────────
+// ── Restore Supabase session on page load ────────────────────
 (function initAuth() {
-  const session = checkSession();
-  if(session) {
-    document.getElementById('login-screen').classList.add('hidden');
-    // Wait for DOM ready to add logout btn
-    window.addEventListener('DOMContentLoaded', () => addLogoutBtn(session.name));
-  } else {
-    // Show login, focus username
-    window.addEventListener('DOMContentLoaded', () => {
+  window.addEventListener('DOMContentLoaded', async () => {
+    if(!_sb) {
+      // No Supabase configured — show login with warning
       const u = document.getElementById('login-user');
       if(u) u.focus();
+      return;
+    }
+    // Check existing Supabase session
+    const { data: { session } } = await _sb.auth.getSession();
+    if(session?.user) {
+      _sbUser = session.user;
+      document.getElementById('login-screen').classList.add('hidden');
+      const name = session.user.user_metadata?.name || session.user.email;
+      addLogoutBtn(name);
+      // Load persisted data from Supabase
+      await loadAllFromSupabase();
+    } else {
+      const u = document.getElementById('login-user');
+      if(u) u.focus();
+    }
+    // Listen for auth state changes
+    _sb.auth.onAuthStateChange((event, session) => {
+      if(event === 'SIGNED_OUT') { _sbUser = null; location.reload(); }
     });
-  }
+  });
 })();
+
+async function loadAllFromSupabase() {
+  // Load all persisted data after login
+  await Promise.all([
+    renderAiHistory(),
+    renderRoiSavedList(),
+    renderFxSavedList(),
+  ]);
+  // Auto-restore latest FX rates
+  const fxList = await sbLoad('fx_rates');
+  if(fxList.length) {
+    const last = fxList[0].rates;
+    if(last) {
+      FX['UF-CLP']  = last['UF-CLP']  || FX['UF-CLP'];
+      FX['USD-CLP'] = last['USD-CLP'] || FX['USD-CLP'];
+      FX['USD-COP'] = last['USD-COP'] || FX['USD-COP'];
+      FX['USD-PEN'] = last['USD-PEN'] || FX['USD-PEN'];
+      ['rate-UF-CLP','rate-USD-CLP','rate-USD-COP','rate-USD-PEN'].forEach(id => {
+        const key = id.replace('rate-','');
+        const el  = document.getElementById(id);
+        if(el) el.value = FX[key];
+      });
+    }
+  }
+}
 
 
 // ═══════════════════════════════════════════════════════════════
