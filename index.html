@@ -7851,21 +7851,15 @@ function hideRoiSaveBar() {
 async function confirmRoiSave() {
   const inp  = document.getElementById('roi-save-name-input');
   const name = inp?.value.trim() || ('Escenario · ' + new Date().toLocaleDateString('es-CO'));
-  const scenarios = loadRoiScenarios();
-  const entry = {
-    id:        Date.now(),
+  const row  = await sbInsert('roi_scenarios', {
     name,
-    snapshot:  buildRoiSnapshot(),
-    savedAt:   new Date().toISOString(),
-  };
-  scenarios.unshift(entry);
-  persistRoiScenarios(scenarios);
+    snapshot: buildRoiSnapshot(),
+  });
   hideRoiSaveBar();
-  renderRoiSavedList();
-  // Toast via the AI toast function if available
-  if(typeof showToast === 'function') showToast('✓ Escenario ROI guardado: ' + name);
-  // Auto-open saved panel
-  openRoiSavedPanel();
+  await renderRoiSavedList();
+  if(typeof showToast === 'function')
+    showToast(row ? '✓ Escenario ROI guardado: ' + name : '⚠ Error al guardar');
+  if(row) openRoiSavedPanel();
 }
 
 // ── Saved panel toggle ───────────────────────────────────────────
@@ -7886,11 +7880,11 @@ function openRoiSavedPanel() {
 }
 
 // ── Render saved list ────────────────────────────────────────────
-function renderRoiSavedList() {
+async function renderRoiSavedList() {
   const list    = document.getElementById('roi-saved-list');
   const empty   = document.getElementById('roi-saved-empty');
   const counter = document.getElementById('roi-saved-count');
-  const scenarios = loadRoiScenarios();
+  const scenarios = await loadRoiScenarios();
 
   if(counter) {
     counter.textContent = scenarios.length;
