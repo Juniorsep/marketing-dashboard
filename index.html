@@ -3161,6 +3161,7 @@ function parseUnified(sheet) {
   const headers = raw[0].map(h => String(h||'').trim());
   const col = name => headers.indexOf(name);
 
+  const iID      = col('ID de registro');
   const iName    = col('Nombre del negocio');
   const iStage   = col('Etapa del negocio');
   const iQtr     = col('Trimestre de Cierre');
