@@ -7526,16 +7526,27 @@ async function runAnalysis() {
       ? customQ + '\n\nContexto de datos:\n' + dataCtx
       : 'Realiza el análisis indicado con estos datos:\n' + dataCtx;
 
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 8000,
-        system: systemPrm,
-        messages: [{ role: 'user', content: userMsg }]
-      })
-    });
+    // Use Supabase Edge Function as CORS proxy for Anthropic API
+    const { data: { session } } = await _sb.auth.getSession();
+    const jwt = session?.access_token || '';
+
+    const response = await fetch(
+      'https://ydijhvnjidgokadnzidk.supabase.co/functions/v1/claude-proxy',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + jwt,
+          'apikey': SUPABASE_ANON,
+        },
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-20250514',
+          max_tokens: 8000,
+          system: systemPrm,
+          messages: [{ role: 'user', content: userMsg }]
+        })
+      }
+    );
 
     if(!response.ok) throw new Error('API error: ' + response.status);
     const data = await response.json();
